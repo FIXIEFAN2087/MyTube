@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Мой Мини-YouTube</title>
+    <title>MyTube</title>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; }
         body {
@@ -14,13 +14,18 @@
         }
         header {
             max-width: 1200px;
-            margin: 0 auto 20px auto;
+            margin: 0 auto 15px auto;
             display: flex;
             gap: 10px;
+            align-items: center;
+        }
+        .search-box {
+            position: relative;
+            flex: 1;
         }
         input {
-            flex: 1;
-            padding: 12px 20px;
+            width: 100%;
+            padding: 12px 45px 12px 20px;
             border-radius: 25px;
             border: 1px solid #333;
             background: #121212;
@@ -29,6 +34,17 @@
             outline: none;
         }
         input:focus { border-color: #ff0000; }
+        #clearSearch {
+            position: absolute;
+            right: 15px;
+            top: 50%;
+            transform: translateY(-50%);
+            color: #aaa;
+            cursor: pointer;
+            font-size: 18px;
+            display: none;
+            user-select: none;
+        }
         button {
             padding: 12px 25px;
             border-radius: 25px;
@@ -37,23 +53,38 @@
             color: #fff;
             font-weight: bold;
             cursor: pointer;
+            white-space: nowrap;
         }
         button:hover { background: #cc0000; }
         button:disabled { background: #555; cursor: default; }
+
+        /* Фильтр сборников */
+        .filter-row {
+            max-width: 1200px;
+            margin: 0 auto 15px auto;
+            font-size: 14px;
+            color: #aaa;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .filter-row input { width: auto; }
 
         /* Плеер */
         .player-container {
             max-width: 900px;
             margin: 0 auto 30px auto;
             display: none;
+            background: #121212;
+            border-radius: 12px;
+            overflow: hidden;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.5);
         }
         .player-wrapper {
             position: relative;
             padding-bottom: 56.25%;
             height: 0;
             background: #000;
-            border-radius: 12px;
-            overflow: hidden;
         }
         .player-wrapper iframe {
             position: absolute;
@@ -62,13 +93,16 @@
             border: 0;
         }
 
-        /* Сетка результатов поиска */
+        /* Сетка результатов */
         .grid {
             max-width: 1200px;
             margin: 0 auto;
             display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+            grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
             gap: 20px;
+        }
+        @media (max-width: 600px) {
+            .grid { grid-template-columns: 1fr; }
         }
         .card {
             background: #181818;
@@ -83,6 +117,7 @@
             aspect-ratio: 16/9;
             object-fit: cover;
             background: #222;
+            display: block;
         }
         .card-info { padding: 12px; }
         .card-title {
@@ -102,18 +137,25 @@
 <body>
 
     <header>
-        <input type="text" id="searchInput" placeholder="Введите название видео для поиска..." onkeydown="if(event.key==='Enter') searchWithRetry()">
+        <div class="search-box">
+            <input type="text" id="searchInput" placeholder="Введите название видео для поиска..." onkeydown="if(event.key==='Enter') searchWithRetry()">
+            <span id="clearSearch" onclick="clearSearch()">✕</span>
+        </div>
         <button id="searchBtn" onclick="searchWithRetry()">Найти</button>
     </header>
 
-    <!-- Окно плеера -->
+    <div class="filter-row">
+        <label><input type="checkbox" id="hideCompilations" checked> Скрывать сборники и компиляции</label>
+    </div>
+
+    <!-- Плеер -->
     <div class="player-container" id="playerContainer">
         <div class="player-wrapper">
             <iframe id="mainPlayer" src="" allowfullscreen></iframe>
         </div>
     </div>
 
-    <div id="status" class="status">Введите слово в поиск и нажмите "Найти"</div>
+    <div id="status" class="status">Введите слово в поиск и нажмите «Найти»</div>
 
     <!-- Сетка с видео -->
     <div class="grid" id="resultsGrid"></div>
@@ -121,7 +163,7 @@
     <script>
         // ==================== НАСТРОЙКИ ====================
 
-        // Резервные списки на случай, если официальный API списков не ответит
+        // Резервные списки на случай, если официальные API списков не ответят
         const FALLBACK_INVIDIOUS = [
             'https://inv.nadeko.net',
             'https://invidious.nerdvpn.de',
@@ -131,23 +173,32 @@
         const FALLBACK_PIPED = [
             'https://pipedapi.kavin.rocks',
             'https://pipedapi.leptons.xyz',
-            'https://api.nosebs.ru',
+            'https://pipedapi.nosebs.ru',
             'https://pipedapi-libre.kavin.rocks',
             'https://piped-api.privacy.com.de',
+            'https://pipedapi.adminforge.de',
             'https://api.piped.yt',
-            'https://pipedapi.adminforge.de'
+            'https://pipedapi.drgns.space',
+            'https://pipedapi.owo.si',
+            'https://pipedapi.ducks.party',
+            'https://piped-api.codespace.cz',
+            'https://pipedapi.reallyaweso.me',
+            'https://api.piped.private.coffee',
+            'https://pipedapi.darkness.services',
+            'https://pipedapi.orangenet.cc'
         ];
 
-        // Таймаут ожидания одного зеркала (мс) и настройки автоповтора
-        const FETCH_TIMEOUT = 7000;
-        const MAX_RETRIES = 3;
-        const RETRY_DELAY = 10000; // 10 секунд между попытками
+        const FETCH_TIMEOUT = 7000;   // ждём ответ зеркала не дольше 7 секунд
+        const MAX_RETRIES = 3;        // автоповторов поиска
+        const RETRY_DELAY = 10000;    // пауза между повторами, мс
+
+        // Слова, по которым убираем сборники из выдачи (если включён фильтр)
+        const COMPILATION_WORDS = ['сборник', 'compilation', 'все серии', 'все подряд', 'mega', 'мега', 'best episodes', 'top '];
 
         // ==================== СОСТОЯНИЕ ====================
 
         let INVIDIOUS = [];
         let PIPED = [];
-        // Последнее рабочее зеркало пробуем первым
         let bestInstance = localStorage.getItem('bestInstance') || null;
 
         // ==================== СЛУЖЕБНЫЕ ФУНКЦИИ ====================
@@ -170,6 +221,18 @@
             }[c]));
         }
 
+        function clearSearch() {
+            const input = document.getElementById('searchInput');
+            input.value = '';
+            document.getElementById('clearSearch').style.display = 'none';
+            input.focus();
+        }
+
+        // Показывать/скрывать крестик очистки
+        document.getElementById('searchInput').addEventListener('input', function () {
+            document.getElementById('clearSearch').style.display = this.value ? 'block' : 'none';
+        });
+
         function buildInstanceList() {
             const list = [...INVIDIOUS];
             if (bestInstance) {
@@ -184,7 +247,6 @@
             INVIDIOUS = [...FALLBACK_INVIDIOUS];
             PIPED = [...FALLBACK_PIPED];
 
-            // 1. Официальный список Invidious, отсортированный по здоровью
             try {
                 const data = await fetchJson('https://api.invidious.io/instances.json?sort_by=health', 5000);
                 const live = data
@@ -193,7 +255,6 @@
                 if (live.length > 0) INVIDIOUS = live;
             } catch (e) { /* остаётся резервный список */ }
 
-            // 2. Официальный список Piped (если отвечает)
             try {
                 const data = await fetchJson('https://piped-instances.kavin.rocks/', 5000);
                 const live = data
@@ -203,34 +264,37 @@
             } catch (e) { /* остаётся резервный список */ }
         }
 
+        function isCompilation(title) {
+            const t = title.toLowerCase();
+            return COMPILATION_WORDS.some(w => t.includes(w));
+        }
+
         // ==================== ПОИСК ====================
 
         async function search() {
             const query = document.getElementById('searchInput').value.trim();
             const grid = document.getElementById('resultsGrid');
             const status = document.getElementById('status');
+            const hideComp = document.getElementById('hideCompilations').checked;
 
             if (!query) return;
 
-            status.innerText = 'Идет поиск видео...';
+            status.innerText = 'Идёт поиск видео...';
             grid.innerHTML = '';
 
             let videos = null;
             let usedInstance = null;
 
+            // 1. Параллельно опрашиваем все зеркала Invidious
             const instances = buildInstanceList();
-
-            // 1. Запускаем запросы ко всем зеркалам Invidious параллельно
-            const tryInstance = async (inst) => {
+            const tryInvidious = async (inst) => {
                 try {
                     const data = await fetchJson(inst + '/api/v1/search?q=' + encodeURIComponent(query) + '&type=video');
                     if (Array.isArray(data) && data.length > 0) {
                         return {
-                            videos: data.map(v => ({
-                                id: v.videoId,
-                                title: v.title,
-                                author: v.author
-                            })),
+                            videos: data
+                                .filter(v => !hideComp || !isCompilation(v.title || ''))
+                                .map(v => ({ id: v.videoId, title: v.title, author: v.author })),
                             instance: inst
                         };
                     }
@@ -238,8 +302,7 @@
                 return null;
             };
 
-            const results = await Promise.all(instances.map(tryInstance));
-
+            const results = await Promise.all(instances.map(tryInvidious));
             for (const r of results) {
                 if (r && r.videos && r.videos.length > 0) {
                     videos = r.videos;
@@ -248,13 +311,14 @@
                 }
             }
 
-            // 2. Если ничего не нашли — параллельно пробуем зеркала Piped
+            // 2. Если Invidious молчат — параллельно пробуем Piped
             if (!videos) {
                 const tryPiped = async (api) => {
                     try {
                         const data = await fetchJson(api + '/search?q=' + encodeURIComponent(query) + '&filter=videos');
                         const items = (data.items || [])
                             .filter(i => i.type === 'stream')
+                            .filter(i => !hideComp || !isCompilation(i.title || ''))
                             .map(i => ({
                                 id: i.url.replace('/watch?v=', '').split('&')[0],
                                 title: i.title,
@@ -268,8 +332,7 @@
                 for (const items of pipedResults) {
                     if (items) {
                         videos = items;
-                        // Для плеера всё равно нужен Invidious — берём первый из списка
-                        usedInstance = buildInstanceList()[0];
+                        usedInstance = buildInstanceList()[0]; // плеер работает только через Invidious
                         break;
                     }
                 }
@@ -277,6 +340,11 @@
 
             if (!videos) {
                 status.innerText = 'Зеркала сейчас не отвечают. Попробуйте ещё раз через минуту.';
+                return;
+            }
+
+            if (videos.length === 0) {
+                status.innerText = 'Ничего не найдено (все результаты скрыты фильтром сборников).';
                 return;
             }
 
@@ -289,20 +357,19 @@
             videos.slice(0, 30).forEach(v => {
                 const card = document.createElement('div');
                 card.className = 'card';
-                // Миниатюру грузим через то же зеркало (local=true), а не напрямую с YouTube
                 const thumb = usedInstance + '/vi/' + v.id + '/mqdefault.jpg?local=true';
                 card.innerHTML =
-                    '<img src="' + escapeHtml(thumb) + '" loading="lazy" alt="thumb">' +
+                    '<img src="' + escapeHtml(thumb) + '" loading="lazy" alt="Превью">' +
                     '<div class="card-info">' +
                         '<div class="card-title">' + escapeHtml(v.title) + '</div>' +
                         '<div class="card-author">' + escapeHtml(v.author) + '</div>' +
                     '</div>';
-                card.onclick = () => playVideo(v.id, usedInstance);
+                card.onclick = () => playVideo(v.id);
                 grid.appendChild(card);
             });
         }
 
-        // Поиск с автоповтором: если все зеркала молчат — пробуем ещё до трёх раз
+        // Поиск с автоповтором: если все зеркала молчат — до трёх попыток с паузой
         async function searchWithRetry() {
             const btn = document.getElementById('searchBtn');
             const status = document.getElementById('status');
@@ -311,13 +378,10 @@
 
             for (let i = 0; i < MAX_RETRIES; i++) {
                 await search();
-
-                // Успех, если статус больше не про ошибку
                 if (!status.innerText.includes('не отвечают')) {
                     btn.disabled = false;
                     return;
                 }
-
                 if (i < MAX_RETRIES - 1) {
                     status.innerText = 'Зеркала перегружены. Повторная попытка через ' + (RETRY_DELAY / 1000) + ' сек...';
                     await new Promise(r => setTimeout(r, RETRY_DELAY));
@@ -328,17 +392,44 @@
             btn.disabled = false;
         }
 
-        // ==================== ПЛЕЕР ====================
+        // ==================== ПЛЕЕР С ПЕРЕБОРОМ ЗЕРКАЛ ====================
 
-        function playVideo(videoId, instance) {
+        function playVideo(videoId) {
             const container = document.getElementById('playerContainer');
             const iframe = document.getElementById('mainPlayer');
+            const status = document.getElementById('status');
 
-            // local=true — видеопоток тоже идёт через зеркало, а не с серверов YouTube
-            iframe.src = instance + '/embed/' + videoId + '?autoplay=1&local=true';
+            // Плеер работает только через Invidious — перебираем все его зеркала
+            const list = buildInstanceList();
+            let attempt = 0;
+
             container.style.display = 'block';
-
             window.scrollTo({ top: 0, behavior: 'smooth' });
+
+            function tryNext() {
+                if (attempt >= list.length) {
+                    status.innerText = 'Не удалось открыть видео: зеркала плеера недоступны. Попробуйте позже.';
+                    return;
+                }
+                const inst = list[attempt];
+                attempt++;
+                status.innerText = 'Подключение к зеркалу ' + inst.replace('https://', '') + '... (' + attempt + '/' + list.length + ')';
+                iframe.src = inst + '/embed/' + videoId + '?autoplay=1&local=true&autoplay=1';
+            }
+
+            // Если iframe не смог соединиться — сразу пробуем следующее зеркало
+            iframe.onerror = tryNext;
+
+            // Встроенный плеер Invidious сам сообщает об ошибке в родительское окно
+            const onMessage = (e) => {
+                if (e.data && (e.data.error || e.data.type === 'error' || e.data.message === 'error')) {
+                    tryNext();
+                }
+            };
+            window.removeEventListener('message', onMessage);
+            window.addEventListener('message', onMessage);
+
+            tryNext();
         }
 
         // ==================== СТАРТ ====================
