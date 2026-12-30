@@ -44,7 +44,7 @@
         .player-container {
             max-width: 900px;
             margin: 0 auto 30px auto;
-            display: none; /* Скрыт, пока не выберем видео */
+            display: none;
         }
         .player-wrapper {
             position: relative;
@@ -81,6 +81,7 @@
             width: 100%;
             aspect-ratio: 16/9;
             object-fit: cover;
+            background: #222;
         }
         .card-info { padding: 12px; }
         .card-title {
@@ -117,6 +118,52 @@
     <div class="grid" id="resultsGrid"></div>
 
     <script>
+        // Зеркала Invidious — для поиска и плеера
+        const INVIDIOUS = [
+            'https://inv.nadeko.net',
+            'https://invidious.nerdvpn.de',
+            'https://yt.chocolatemoo53.com',
+            'https://invidious.tiekoetter.com',
+            'https://yewtu.be'
+        ];
+        // Зеркала Piped — запасной поиск, если все Invidious молчат
+        const PIPED = [
+            'https://pipedapi.kavin.rocks',
+            'https://pipedapi.adminforge.de',
+            'https://api.piped.private.coffee',
+            'https://pipedapi.leptons.xyz'
+        ];
+
+        // Последнее рабочее зеркало пробуем первым
+        let bestInstance = localStorage.getItem('bestInstance') || null;
+
+        function buildInstanceList() {
+            const list = [...INVIDIOUS];
+            if (bestInstance) {
+                const i = list.indexOf(bestInstance);
+                if (i > -1) { list.splice(i, 1); list.unshift(bestInstance); }
+            }
+            return list;
+        }
+
+        async function fetchJson(url, ms = 7000) {
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), ms);
+            try {
+                const r = await fetch(url, { signal: ctrl.signal });
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                return await r.json();
+            } finally {
+                clearTimeout(timer);
+            }
+        }
+
+        function escapeHtml(s) {
+            return String(s || '').replace(/[&<>"']/g, c => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            }[c]));
+        }
+
         async function search() {
             const query = document.getElementById('searchInput').value.trim();
             const grid = document.getElementById('resultsGrid');
@@ -124,55 +171,82 @@
 
             if (!query) return;
 
-            status.innerText = "Идет поиск видео...";
-            grid.innerHTML = "";
+            status.innerText = 'Идет поиск видео...';
+            grid.innerHTML = '';
 
-            // Поиск через публичное API (Piped)
-            try {
-                const response = await fetch(`https://api.piped.video/search?q=${encodeURIComponent(query)}&filter=videos`);
-                const data = await response.json();
+            let videos = null;
+            let usedInstance = null;
 
-                status.innerText = "";
-
-                if (!data.items || data.items.length === 0) {
-                    status.innerText = "Ничего не найдено.";
-                    return;
-                }
-
-                data.items.forEach(item => {
-                    if (item.type === 'stream') {
-                        // Достаем ID видео из ссылки
-                        const videoId = item.url.replace('/watch?v=', '');
-
-                        const card = document.createElement('div');
-                        card.className = 'card';
-                        card.innerHTML = `
-                            <img src="${item.thumbnail}" loading="lazy" alt="thumb">
-                            <div class="card-info">
-                                <div class="card-title">${item.title}</div>
-                                <div class="card-author">${item.uploaderName}</div>
-                            </div>
-                        `;
-                        card.onclick = () => playVideo(videoId);
-                        grid.appendChild(card);
+            // 1. Пробуем зеркала Invidious по очереди
+            for (const inst of buildInstanceList()) {
+                try {
+                    const data = await fetchJson(inst + '/api/v1/search?q=' + encodeURIComponent(query) + '&type=video');
+                    if (Array.isArray(data) && data.length > 0) {
+                        videos = data.map(v => ({
+                            id: v.videoId,
+                            title: v.title,
+                            author: v.author
+                        }));
+                        usedInstance = inst;
+                        break;
                     }
-                });
-
-            } catch (error) {
-                console.error(error);
-                status.innerText = "Ошибка загрузки. Попробуйте другой запрос или проверьте интернет.";
+                } catch (e) { /* пробуем следующее зеркало */ }
             }
+
+            // 2. Если ничего не нашли — пробуем Piped
+            if (!videos) {
+                for (const api of PIPED) {
+                    try {
+                        const data = await fetchJson(api + '/search?q=' + encodeURIComponent(query) + '&filter=videos');
+                        const items = (data.items || []).filter(i => i.type === 'stream').map(i => ({
+                            id: i.url.replace('/watch?v=', '').split('&')[0],
+                            title: i.title,
+                            author: i.uploaderName
+                        }));
+                        if (items.length > 0) {
+                            videos = items;
+                            // для плеера всё равно нужен Invidious — берём из общего списка
+                            usedInstance = buildInstanceList()[0];
+                            break;
+                        }
+                    } catch (e) { /* пробуем следующее зеркало */ }
+                }
+            }
+
+            if (!videos) {
+                status.innerText = 'Зеркала сейчас не отвечают. Попробуйте ещё раз через минуту.';
+                return;
+            }
+
+            // Запоминаем рабочее зеркало
+            bestInstance = usedInstance;
+            localStorage.setItem('bestInstance', bestInstance);
+
+            status.innerText = '';
+            videos.slice(0, 30).forEach(v => {
+                const card = document.createElement('div');
+                card.className = 'card';
+                // Миниатюру грузим через то же зеркало (local=true), чтобы не упираться в YouTube напрямую
+                const thumb = usedInstance + '/vi/' + v.id + '/mqdefault.jpg?local=true';
+                card.innerHTML =
+                    '<img src="' + escapeHtml(thumb) + '" loading="lazy" alt="thumb">' +
+                    '<div class="card-info">' +
+                        '<div class="card-title">' + escapeHtml(v.title) + '</div>' +
+                        '<div class="card-author">' + escapeHtml(v.author) + '</div>' +
+                    '</div>';
+                card.onclick = () => playVideo(v.id, usedInstance);
+                grid.appendChild(card);
+            });
         }
 
-        function playVideo(videoId) {
+        function playVideo(videoId, instance) {
             const container = document.getElementById('playerContainer');
             const iframe = document.getElementById('mainPlayer');
 
-            // Проигрывание через зеркало
-            iframe.src = `https://yewtu.be/embed/${videoId}?autoplay=1`;
-            container.style.display = "block";
+            // local=true — видео тоже идёт через зеркало, а не напрямую с серверов YouTube
+            iframe.src = instance + '/embed/' + videoId + '?autoplay=1&local=true';
+            container.style.display = 'block';
 
-            // Прокручиваем наверх к плееру
             window.scrollTo({ top: 0, behavior: 'smooth' });
         }
     </script>
